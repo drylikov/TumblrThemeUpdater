@@ -1,69 +1,84 @@
-#!/bin/usr/env python
-import httplib, mimetypes, mimetools, urllib2, cookielib, urllib
-from multipart import Multipart
-import re
-import os
+#!/usr/bin/env python3
+"""Update a Tumblr blog theme from a locally stored HTML file."""
 
-class RedirectHandler(urllib2.HTTPRedirectHandler):
-    def http_error_302(self,req,fp,code,msg,headers):
-        result = urllib2.HTTPRedirectHandler.http_error_302(
-            self, req, fp, code, msg, headers)
+import argparse
+import http.cookiejar
+import os
+import re
+import sys
+import urllib.parse
+import urllib.request
+
+from multipart import Multipart
+
+
+class RedirectHandler(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        result = super().http_error_302(req, fp, code, msg, headers)
         result.status = code
         return result
 
+
 def update_theme(email, password, blog_name, file_path):
+    cookie_jar = http.cookiejar.CookieJar()
+    opener = urllib.request.build_opener(
+        RedirectHandler(),
+        urllib.request.HTTPHandler(debuglevel=0),
+        urllib.request.HTTPCookieProcessor(cookie_jar),
+    )
+    urllib.request.install_opener(opener)
 
-    cj = cookielib.CookieJar()
-    handler = urllib2.HTTPHandler(debuglevel=0)
-    opener = urllib2.build_opener(RedirectHandler(), handler, urllib2.HTTPCookieProcessor(cj))
-    urllib2.install_opener(opener)
+    login_url = "https://www.tumblr.com/login"
+    login_data = urllib.parse.urlencode(
+        {"email": email, "password": password}
+    ).encode("utf-8")
+    urllib.request.urlopen(urllib.request.Request(login_url, data=login_data)).read()
 
-    login_url = "http://www.tumblr.com/login"
-    login_post_data = {
-        'email': email,
-        'password': password
-    }
+    customize_url = f"https://www.tumblr.com/customize/{urllib.parse.quote(blog_name)}"
+    custom_html = urllib.request.urlopen(customize_url).read().decode("utf-8", errors="replace")
 
-    login_req = urllib2.Request(login_url, urllib.urlencode(login_post_data))
-    urllib2.urlopen(login_req).read()
+    match = re.search(r'form_key.*?value="(.*?)"', custom_html)
+    if not match:
+        raise RuntimeError("Could not find form_key on Tumblr customize page.")
+    form_key = match.group(1)
 
-    dashboard_req = urllib2.Request("http://www.tumblr.com/customize/%s"% blog_name)
-    custom_html = urllib2.urlopen(dashboard_req).read()
+    with open(file_path, "r", encoding="utf-8") as theme_file:
+        theme_html = theme_file.read()
 
-    form_key = re.compile("form_key.*?value=\"(.*?)\"").findall(custom_html)[0]
+    form = Multipart()
+    form.field("edit_tumblelog[custom_theme]", theme_html)
+    form.field("form_key", form_key)
+    content_type, body = form.get()
 
-    customize_url = "http://www.tumblr.com/customize/%s" % blog_name
+    request = urllib.request.Request(
+        url=customize_url,
+        headers={
+            "Content-Type": content_type,
+            "User-Agent": "Mozilla/5.0 (compatible; TumblrThemeUpdater/1.0)",
+            "Connection": "keep-alive",
+        },
+        data=body.encode("utf-8"),
+    )
+    urllib.request.urlopen(request).read()
 
-    m = Multipart()
-    m.field("edit_tumblelog[custom_theme]", open(file_path, 'r').read())
-    m.field("form_key", form_key)
-
-    ct, body = m.get()
-     
-    request = urllib2.Request(url=customize_url,
-            headers={'Content-Type':ct, 'User-Agent': "Mozilla/5.0 (X11; U; Linux i686; en-US; rv:1.8.1.12) Gecko/20080207 Ubuntu/7.10 (gutsy) Firefox/2.0.0.12", 'Connection': 'keep-alive'},
-        data=body)
-    reply = urllib2.urlopen(request)
-    reply.read()
 
 def main():
-    from optparse import OptionParser
-    usage = "usage: %prog -u [email] -p [passwd] -b [blog name] -f [html file]"
-    parser = OptionParser(usage)
-    parser.add_option("-e", "--email", action = "store", type = "string", dest = "email")
-    parser.add_option("-p", "--passwd", action = "store", type = "string", dest = "passwd")
-    parser.add_option("-b", "--blog", action = "store", type = "string", dest = "blog")
-    parser.add_option("-f", "--file", action = "store", type = "string", dest = "file_path")
+    parser = argparse.ArgumentParser(
+        description="Update a Tumblr theme from a locally stored HTML file."
+    )
+    parser.add_argument("-e", "--email", required=True, help="Tumblr account email")
+    parser.add_argument("-p", "--passwd", required=True, help="Tumblr account password")
+    parser.add_argument("-b", "--blog", required=True, help="Tumblr blog name")
+    parser.add_argument("-f", "--file", required=True, dest="file_path", help="Path to HTML theme file")
+    args = parser.parse_args()
 
-    (options, args) = parser.parse_args()
-    if options.email and options.passwd and options.blog and options.file_path:
-        if os.path.exists(options.file_path):
-            update_theme(options.email, options.passwd, options.blog, options.file_path)
-            print "done"
-        else:
-            print "File doesn't exist"
-    else:
-        parser.print_help()
+    if not os.path.exists(args.file_path):
+        print(f"File doesn't exist: {args.file_path}", file=sys.stderr)
+        sys.exit(1)
+
+    update_theme(args.email, args.passwd, args.blog, args.file_path)
+    print("done")
 
 
-if __name__ == "__main__": main()
+if __name__ == "__main__":
+    main()
